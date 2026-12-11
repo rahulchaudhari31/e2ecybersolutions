@@ -1,9 +1,41 @@
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
+
+function chatApiDevPlugin() {
+  return {
+    name: 'chat-api-dev',
+    configureServer(server) {
+      server.middlewares.use('/api/chat', async (req, res) => {
+        const env = loadEnv(server.config.mode, process.cwd(), '');
+        if (env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY) {
+          process.env.GEMINI_API_KEY = env.GEMINI_API_KEY;
+        }
+        res.status = (code) => {
+          res.statusCode = code;
+          return res;
+        };
+        res.json = (obj) => {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(obj));
+          return res;
+        };
+        try {
+          const mod = await server.ssrLoadModule('/api/chat.js');
+          await mod.default(req, res);
+        } catch (err) {
+          console.error('[chat-api-dev]', err);
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: 'Sorry, I could not answer right now. Please try again or contact us at info@e2ecybersolutions.com.' }));
+        }
+      });
+    },
+  };
+}
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), chatApiDevPlugin()],
   build: {
     // The three.js chunk is intentionally large but only fetched by the idle-loaded hero scene.
     chunkSizeWarningLimit: 1000,

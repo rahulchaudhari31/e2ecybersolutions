@@ -10,6 +10,7 @@ import ScrollProgress from "../ui/ScrollProgress";
 import BackToTop from "../ui/BackToTop";
 import SectionDivider from "../ui/SectionDivider";
 import RouteFallback from "../ui/RouteFallback";
+import ChatWidget from "../ui/ChatWidget";
 import styles from "./Layout.module.css";
 
 export default function Layout() {
@@ -38,6 +39,7 @@ export default function Layout() {
       />
       <Footer />
       <BackToTop />
+      <ChatWidget />
     </div>
   );
 }
