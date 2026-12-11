@@ -143,29 +143,7 @@ ol {
   transform: translate3d(0, 0, 0);
 }
 
-/* Hide the native cursor only when the custom cursor is active. */
-html.has-custom-cursor,
-html.has-custom-cursor body,
-html.has-custom-cursor a,
-html.has-custom-cursor button,
-html.has-custom-cursor [role="button"] {
-  cursor: none;
-}
 
-html.has-custom-cursor input,
-html.has-custom-cursor textarea,
-html.has-custom-cursor select,
-html.has-custom-cursor [contenteditable="true"] {
-  cursor: auto;
-}
-
-html.has-custom-cursor input[type="text"],
-html.has-custom-cursor input[type="email"],
-html.has-custom-cursor input[type="search"],
-html.has-custom-cursor input[type="tel"],
-html.has-custom-cursor textarea {
-  cursor: text;
-}
 
 /* Shared layout helpers */
 .container {

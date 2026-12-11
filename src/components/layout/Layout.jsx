@@ -4,7 +4,6 @@ import Navbar from "./Navbar";
 import Footer from "./Footer";
 import Preloader from "./Preloader";
 import ScrollToTop from "./ScrollToTop";
-import CustomCursor from "../ui/CustomCursor";
 import PageTransition from "../ui/PageTransition";
 import ScrollProgress from "../ui/ScrollProgress";
 import BackToTop from "../ui/BackToTop";
@@ -21,7 +20,6 @@ export default function Layout() {
       </a>
       <Preloader />
       <ScrollProgress />
-      <CustomCursor />
       <ScrollToTop />
       <Navbar />
       <main id="main" className={styles.main}>
