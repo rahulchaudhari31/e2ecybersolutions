@@ -40,7 +40,7 @@ function pickVoice(text = "") {
       if (/microsoft/.test(name) && vLang.startsWith("hi")) s += 4;
       if (/google/.test(name) && vLang.startsWith("hi")) s += 4;
       if (/lekha|hema|rishi|sangeeta/.test(name)) s += 2;
-      if (v.localService === false) s += 1;
+      if (v.localService === true) s += 4;
     } else {
       if (/natural|online|neural/.test(name)) s += 6;
       if (/google us english|google uk english female|microsoft (aria|jenny|guy|sonia|ana|sara|neerja|prabhat)/.test(name)) s += 5;
@@ -51,6 +51,57 @@ function pickVoice(text = "") {
   };
 
   return [...voices].sort((a, b) => score(b) - score(a))[0] || voices[0];
+}
+
+function cleanForSpeech(text) {
+  return String(text || "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/[*_`#>~]/g, " ")
+    .replace(/^\s*[-•]\s+/gm, " ")
+    .replace(/।।/g, "।")
+    .replace(/\p{Extended_Pictographic}/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function chunkForSpeech(text, maxLength) {
+  const sentences = text.match(/[^.!?।]+[.!?।]*/g) || [text];
+  const pieces = [];
+  for (const raw of sentences) {
+    const sentence = raw.trim();
+    if (!sentence) continue;
+    if (sentence.length <= maxLength) {
+      pieces.push(sentence);
+      continue;
+    }
+    let buffer = "";
+    for (const word of sentence.split(/\s+/)) {
+      if (!buffer) {
+        buffer = word;
+      } else if ((buffer + " " + word).length <= maxLength) {
+        buffer += ` ${word}`;
+      } else {
+        pieces.push(buffer);
+        buffer = word;
+      }
+    }
+    if (buffer) pieces.push(buffer);
+  }
+  const chunks = [];
+  let current = "";
+  for (const piece of pieces) {
+    if (!current) {
+      current = piece;
+    } else if ((current + " " + piece).length <= maxLength) {
+      current += ` ${piece}`;
+    } else {
+      chunks.push(current);
+      current = piece;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.filter(Boolean);
 }
 
 export default function ChatWidget() {
@@ -70,6 +121,9 @@ export default function ChatWidget() {
   const voiceRef = useRef(null);
   const listenFinishRef = useRef(null);
   const silenceTimerRef = useRef(null);
+  const speakTokenRef = useRef(0);
+  const speakTimerRef = useRef(null);
+  const resumeTimerRef = useRef(null);
   const voiceSupported = Boolean(getSpeechRecognition());
   const ttsSupported = typeof window !== "undefined" && "speechSynthesis" in window;
 
@@ -113,6 +167,9 @@ export default function ChatWidget() {
     window.speechSynthesis.addEventListener?.("voiceschanged", load);
     return () => {
       window.speechSynthesis.removeEventListener?.("voiceschanged", load);
+      speakTokenRef.current += 1;
+      if (speakTimerRef.current) window.clearTimeout(speakTimerRef.current);
+      if (resumeTimerRef.current) window.clearInterval(resumeTimerRef.current);
       try {
         recognitionRef.current?.stop();
       } catch {
@@ -122,29 +179,87 @@ export default function ChatWidget() {
     };
   }, [ttsSupported]);
 
-  const speak = (text) => {
-    if (!ttsSupported || !text) return;
+  const stopSpeechTimers = () => {
+    if (speakTimerRef.current) {
+      window.clearTimeout(speakTimerRef.current);
+      speakTimerRef.current = null;
+    }
+    if (resumeTimerRef.current) {
+      window.clearInterval(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+  };
+
+  const cancelSpeech = () => {
+    speakTokenRef.current += 1;
+    stopSpeechTimers();
     try {
-      const synth = window.speechSynthesis;
-      synth.cancel();
-      const clean = String(text).replace(/\s+/g, " ").trim().slice(0, 800);
-      if (!clean) return;
-      const utter = new SpeechSynthesisUtterance(clean);
-      const isHindi = /[\u0900-\u097F]/.test(clean);
-      const voice = pickVoice(clean) || voiceRef.current;
-      if (voice) {
-        utter.voice = voice;
-        utter.lang = voice.lang || (isHindi ? "hi-IN" : navigator.language || "en-IN");
-      } else {
-        utter.lang = isHindi ? "hi-IN" : navigator.language || "en-IN";
-      }
-      utter.rate = isHindi ? 0.92 : 0.96;
-      utter.pitch = 1;
-      utter.volume = 1;
-      synth.speak(utter);
+      window.speechSynthesis.cancel();
     } catch {
       /* ignore */
     }
+  };
+
+  const speak = (text) => {
+    if (!ttsSupported || !text) return;
+    const clean = cleanForSpeech(text).slice(0, 1500);
+    if (!clean) return;
+
+    const synth = window.speechSynthesis;
+    const token = speakTokenRef.current + 1;
+    cancelSpeech();
+    speakTokenRef.current = token;
+
+    const isHindi = /[\u0900-\u097F]/.test(clean);
+    const fallbackLang = isHindi ? "hi-IN" : navigator.language || "en-IN";
+    const chunks = chunkForSpeech(clean, isHindi ? 150 : 220);
+    if (!chunks.length) return;
+    const voice = pickVoice(clean) || voiceRef.current;
+
+    let index = 0;
+    const speakNext = () => {
+      if (speakTokenRef.current !== token || index >= chunks.length) {
+        if (speakTokenRef.current === token) {
+          stopSpeechTimers();
+        }
+        return;
+      }
+      try {
+        const chunk = chunks[index];
+        index += 1;
+        const utter = new SpeechSynthesisUtterance(chunk);
+        if (voice) {
+          utter.voice = voice;
+          utter.lang = voice.lang || fallbackLang;
+        } else {
+          utter.lang = fallbackLang;
+        }
+        utter.rate = isHindi ? 0.94 : 0.98;
+        utter.pitch = 1;
+        utter.volume = 1;
+        utter.onend = () => {
+          if (speakTokenRef.current === token) speakNext();
+        };
+        utter.onerror = () => {
+          if (speakTokenRef.current === token) speakNext();
+        };
+        synth.speak(utter);
+        if (!resumeTimerRef.current) {
+          resumeTimerRef.current = window.setInterval(() => {
+            if (speakTokenRef.current !== token) {
+              stopSpeechTimers();
+              return;
+            }
+            if (synth.speaking && synth.paused) synth.resume();
+          }, 4000);
+        }
+      } catch {
+        if (speakTokenRef.current === token) speakNext();
+      }
+    };
+
+    // Chrome drops speech if speak() runs in the same tick as cancel().
+    speakTimerRef.current = window.setTimeout(speakNext, 120);
   };
 
   const sendMessage = async (text) => {
@@ -379,7 +494,7 @@ export default function ChatWidget() {
                   className={`${styles.iconBtn} ${speakReplies ? styles.iconBtnActive : ""}`}
                   onClick={() => {
                     setSpeakReplies((v) => {
-                      if (v) window.speechSynthesis?.cancel();
+                      if (v) cancelSpeech();
                       return !v;
                     });
                   }}
