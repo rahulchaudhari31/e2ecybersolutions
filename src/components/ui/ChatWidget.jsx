@@ -50,7 +50,15 @@ function pickVoice(text = "") {
     return s;
   };
 
-  return [...voices].sort((a, b) => score(b) - score(a))[0] || voices[0];
+  const sorted = [...voices].sort((a, b) => score(b) - score(a));
+  const best = sorted[0] || voices[0] || null;
+  // Never hand Devanagari text to a non-Hindi voice — on phones that forces
+  // the text to be read aloud in a completely different language. Instead
+  // return null so the OS Hindi engine is selected via utterance.lang.
+  if (wantsHindi && best && !(best.lang || "").toLowerCase().startsWith("hi")) {
+    return null;
+  }
+  return best;
 }
 
 function cleanForSpeech(text) {
@@ -125,7 +133,7 @@ function buildUtterance(chunk, voice, fallbackLang, isHindi) {
   return utter;
 }
 
-function waitForVoices(callback) {
+function waitForVoices(callback, predicate) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     callback([]);
     return;
@@ -138,7 +146,8 @@ function waitForVoices(callback) {
       return [];
     }
   };
-  if (readVoices().length) {
+  const isReady = (voices) => (predicate ? voices.some(predicate) : voices.length > 0);
+  if (isReady(readVoices())) {
     callback(readVoices());
     return;
   }
@@ -154,13 +163,13 @@ function waitForVoices(callback) {
     callback(readVoices());
   }
   function onChange() {
-    if (readVoices().length) finish();
+    if (isReady(readVoices())) finish();
   }
   synth.addEventListener?.("voiceschanged", onChange);
   poll = window.setInterval(() => {
-    if (readVoices().length) finish();
+    if (isReady(readVoices())) finish();
   }, 100);
-  timeout = window.setTimeout(finish, 1500);
+  timeout = window.setTimeout(finish, 2000);
 }
 
 export default function ChatWidget() {
@@ -302,7 +311,9 @@ export default function ChatWidget() {
 
     const start = () => {
       if (speakTokenRef.current !== token) return;
-      const voice = pickVoice(clean) || voiceRef.current;
+      // For Hindi, only ever use a real Hindi voice; otherwise let the OS pick
+      // its Hindi engine via utterance.lang instead of forcing an English voice.
+      const voice = isHindi ? pickVoice(clean) : pickVoice(clean) || voiceRef.current;
 
       // Mobile browsers drop/cut chained utterances and garbage-collect them,
       // so queue every chunk up front and hold a reference to each one.
@@ -357,7 +368,8 @@ export default function ChatWidget() {
       speakTimerRef.current = window.setTimeout(speakNext, 120);
     };
 
-    waitForVoices(start);
+    const hindiVoiceReady = (v) => (v.lang || "").toLowerCase().startsWith("hi");
+    waitForVoices(start, isHindi ? hindiVoiceReady : null);
   };
 
   const sendMessage = async (text) => {
