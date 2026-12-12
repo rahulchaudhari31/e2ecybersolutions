@@ -104,6 +104,65 @@ function chunkForSpeech(text, maxLength) {
   return chunks.filter(Boolean);
 }
 
+function isMobileDevice() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/android|iphone|ipad|ipod|iemobile|opera mini|mobile/i.test(ua)) return true;
+  return /Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+}
+
+function buildUtterance(chunk, voice, fallbackLang, isHindi) {
+  const utter = new SpeechSynthesisUtterance(chunk);
+  if (voice) {
+    utter.voice = voice;
+    utter.lang = voice.lang || fallbackLang;
+  } else {
+    utter.lang = fallbackLang;
+  }
+  utter.rate = isHindi ? 0.94 : 0.98;
+  utter.pitch = 1;
+  utter.volume = 1;
+  return utter;
+}
+
+function waitForVoices(callback) {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    callback([]);
+    return;
+  }
+  const synth = window.speechSynthesis;
+  const readVoices = () => {
+    try {
+      return synth.getVoices() || [];
+    } catch {
+      return [];
+    }
+  };
+  if (readVoices().length) {
+    callback(readVoices());
+    return;
+  }
+  let settled = false;
+  let poll = 0;
+  let timeout = 0;
+  function finish() {
+    if (settled) return;
+    settled = true;
+    synth.removeEventListener?.("voiceschanged", onChange);
+    if (poll) window.clearInterval(poll);
+    if (timeout) window.clearTimeout(timeout);
+    callback(readVoices());
+  }
+  function onChange() {
+    if (readVoices().length) finish();
+  }
+  synth.addEventListener?.("voiceschanged", onChange);
+  poll = window.setInterval(() => {
+    if (readVoices().length) finish();
+  }, 100);
+  timeout = window.setTimeout(finish, 1500);
+}
+
 export default function ChatWidget() {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState([{ role: "model", text: WELCOME }]);
@@ -124,6 +183,7 @@ export default function ChatWidget() {
   const speakTokenRef = useRef(0);
   const speakTimerRef = useRef(null);
   const resumeTimerRef = useRef(null);
+  const utterancesRef = useRef([]);
   const voiceSupported = Boolean(getSpeechRecognition());
   const ttsSupported = typeof window !== "undefined" && "speechSynthesis" in window;
 
@@ -170,6 +230,7 @@ export default function ChatWidget() {
       speakTokenRef.current += 1;
       if (speakTimerRef.current) window.clearTimeout(speakTimerRef.current);
       if (resumeTimerRef.current) window.clearInterval(resumeTimerRef.current);
+      utterancesRef.current = [];
       try {
         recognitionRef.current?.stop();
       } catch {
@@ -193,8 +254,21 @@ export default function ChatWidget() {
   const cancelSpeech = () => {
     speakTokenRef.current += 1;
     stopSpeechTimers();
+    utterancesRef.current = [];
     try {
       window.speechSynthesis.cancel();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const unlockSpeech = () => {
+    if (!ttsSupported) return;
+    try {
+      const utter = new SpeechSynthesisUtterance(" ");
+      utter.volume = 0;
+      utter.lang = "hi-IN";
+      window.speechSynthesis.speak(utter);
     } catch {
       /* ignore */
     }
@@ -206,60 +280,84 @@ export default function ChatWidget() {
     if (!clean) return;
 
     const synth = window.speechSynthesis;
-    const token = speakTokenRef.current + 1;
     cancelSpeech();
-    speakTokenRef.current = token;
+    const token = speakTokenRef.current;
 
+    const mobile = isMobileDevice();
     const isHindi = /[\u0900-\u097F]/.test(clean);
     const fallbackLang = isHindi ? "hi-IN" : navigator.language || "en-IN";
-    const chunks = chunkForSpeech(clean, isHindi ? 150 : 220);
+    const chunks = chunkForSpeech(clean, mobile ? 110 : isHindi ? 150 : 220);
     if (!chunks.length) return;
-    const voice = pickVoice(clean) || voiceRef.current;
 
-    let index = 0;
-    const speakNext = () => {
-      if (speakTokenRef.current !== token || index >= chunks.length) {
-        if (speakTokenRef.current === token) {
+    const keepAlive = () => {
+      if (resumeTimerRef.current) return;
+      resumeTimerRef.current = window.setInterval(() => {
+        if (speakTokenRef.current !== token) {
           stopSpeechTimers();
+          return;
         }
-        return;
-      }
-      try {
-        const chunk = chunks[index];
-        index += 1;
-        const utter = new SpeechSynthesisUtterance(chunk);
-        if (voice) {
-          utter.voice = voice;
-          utter.lang = voice.lang || fallbackLang;
-        } else {
-          utter.lang = fallbackLang;
-        }
-        utter.rate = isHindi ? 0.94 : 0.98;
-        utter.pitch = 1;
-        utter.volume = 1;
-        utter.onend = () => {
-          if (speakTokenRef.current === token) speakNext();
-        };
-        utter.onerror = () => {
-          if (speakTokenRef.current === token) speakNext();
-        };
-        synth.speak(utter);
-        if (!resumeTimerRef.current) {
-          resumeTimerRef.current = window.setInterval(() => {
-            if (speakTokenRef.current !== token) {
-              stopSpeechTimers();
-              return;
-            }
-            if (synth.speaking && synth.paused) synth.resume();
-          }, 4000);
-        }
-      } catch {
-        if (speakTokenRef.current === token) speakNext();
-      }
+        if (synth.speaking && synth.paused) synth.resume();
+      }, 4000);
     };
 
-    // Chrome drops speech if speak() runs in the same tick as cancel().
-    speakTimerRef.current = window.setTimeout(speakNext, 120);
+    const start = () => {
+      if (speakTokenRef.current !== token) return;
+      const voice = pickVoice(clean) || voiceRef.current;
+
+      // Mobile browsers drop/cut chained utterances and garbage-collect them,
+      // so queue every chunk up front and hold a reference to each one.
+      if (mobile) {
+        speakTimerRef.current = window.setTimeout(() => {
+          if (speakTokenRef.current !== token) return;
+          chunks.forEach((chunk, i) => {
+            const utter = buildUtterance(chunk, voice, fallbackLang, isHindi);
+            if (i === chunks.length - 1) {
+              utter.onend = () => {
+                if (speakTokenRef.current === token) stopSpeechTimers();
+              };
+              utter.onerror = () => {
+                if (speakTokenRef.current === token) stopSpeechTimers();
+              };
+            }
+            utterancesRef.current.push(utter);
+            synth.speak(utter);
+          });
+          keepAlive();
+        }, 80);
+        return;
+      }
+
+      let index = 0;
+      const speakNext = () => {
+        if (speakTokenRef.current !== token || index >= chunks.length) {
+          if (speakTokenRef.current === token) {
+            stopSpeechTimers();
+          }
+          return;
+        }
+        try {
+          const chunk = chunks[index];
+          index += 1;
+          const utter = buildUtterance(chunk, voice, fallbackLang, isHindi);
+          utter.onend = () => {
+            if (speakTokenRef.current === token) speakNext();
+          };
+          utter.onerror = () => {
+            if (speakTokenRef.current === token) speakNext();
+          };
+          utterancesRef.current.push(utter);
+          synth.speak(utter);
+          keepAlive();
+        } catch {
+          if (speakTokenRef.current === token) speakNext();
+        }
+      };
+
+      // Chrome drops speech if speak() runs in the same tick as cancel().
+      speakTimerRef.current = window.setTimeout(speakNext, 120);
+    };
+
+    waitForVoices(start);
   };
 
   const sendMessage = async (text) => {
@@ -493,10 +591,13 @@ export default function ChatWidget() {
                   type="button"
                   className={`${styles.iconBtn} ${speakReplies ? styles.iconBtnActive : ""}`}
                   onClick={() => {
-                    setSpeakReplies((v) => {
-                      if (v) cancelSpeech();
-                      return !v;
-                    });
+                    if (speakReplies) {
+                      cancelSpeech();
+                      setSpeakReplies(false);
+                    } else {
+                      unlockSpeech();
+                      setSpeakReplies(true);
+                    }
                   }}
                   aria-label={speakReplies ? "Turn off voice replies" : "Turn on voice replies"}
                   aria-pressed={speakReplies}
